@@ -1,5 +1,5 @@
 ---
-- name: Upgrade and Activate Deep Security Agent on AIX (No Python 3 Required)
+- name: Install and Activate Deep Security Agent on AIX (No Python 3 Required)
   hosts: all
   become: true
   gather_facts: false
@@ -19,19 +19,21 @@
       changed_when: false
       failed_when: "'AIX' not in os_check.stdout"
 
-    - name: Check current ds_agent version before upgrade
-      ansible.builtin.raw: lslpp -lc ds_agent | awk -F':' 'NR==2 {print $3}'
+    - name: Check current ds_agent version before install/upgrade
+      ansible.builtin.raw: lslpp -lc ds_agent 2>/dev/null | awk -F':' 'NR==2 {print $3}'
       register: dsa_before
       changed_when: false
       failed_when: false
 
     - name: Display current ds_agent version
       ansible.builtin.debug:
-        msg: "BEFORE UPGRADE -> {{ inventory_hostname }}: {{ dsa_before.stdout | trim | default('Not installed', true) }}"
+        msg: "BEFORE -> {{ inventory_hostname }}: {{ dsa_before.stdout | trim | default('Not installed', true) }}"
 
     - name: Copy compressed Deep Security Agent BFF to AIX /tmp via SCP
-      ansible.builtin.raw: >
-        scp -o StrictHostKeyChecking=no
+      ansible.builtin.command: >
+        scp -i {{ lookup('env', 'ANSIBLE_PRIVATE_KEY_FILE') }}
+        -o StrictHostKeyChecking=no
+        -o UserKnownHostsFile=/dev/null
         {{ aix_src_dir }}/{{ aix_gz_file }}
         {{ ansible_user | default('baeadmin') }}@{{ ansible_host | default(inventory_hostname) }}:/tmp/{{ aix_gz_file }}
       delegate_to: localhost
@@ -40,7 +42,7 @@
     - name: Decompress BFF installer on AIX
       ansible.builtin.raw: "gunzip -f /tmp/{{ aix_gz_file }}"
 
-    - name: Upgrade ds_agent via installp
+    - name: Install/Upgrade ds_agent via installp
       ansible.builtin.raw: "installp -a -d /tmp/{{ aix_bff_file }} ds_agent"
       register: aix_upgrade
       changed_when: "'SUCCESS' in aix_upgrade.stdout"
