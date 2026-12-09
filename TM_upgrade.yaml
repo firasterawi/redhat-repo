@@ -5,7 +5,7 @@
   gather_facts: true
 
   vars:
-    aix_src_dir: "/home/ansible/AIX-packages/TM-agent"
+    aix_src_dir: "/opt/aap-packages/TM-agent"
     aix_gz_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff.gz"
     aix_bff_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff"
 
