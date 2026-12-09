@@ -1,0 +1,62 @@
+---
+- name: Upgrade Trend Micro Deep Security Agent on AIX
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    aix_src_dir: "/home/ansible/AIX-packages/TM-agent"
+    aix_gz_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff.gz"
+    aix_bff_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff"
+
+  tasks:
+    - name: Verify target host is AIX
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == "AIX"
+        fail_msg: "This playbook is configured for AIX hosts only."
+
+    - name: Check current ds_agent version before upgrade
+      ansible.builtin.command: /opt/ds_agent/dsa_control -v
+      register: dsa_before
+      changed_when: false
+      failed_when: false
+
+    - name: Display current ds_agent version
+      ansible.builtin.debug:
+        msg: "BEFORE UPGRADE -> {{ inventory_hostname }}: {{ dsa_before.stdout | default('Not installed or command failed') }}"
+
+    - name: Copy compressed Deep Security Agent BFF to AIX /tmp
+      ansible.builtin.copy:
+        src: "{{ aix_src_dir }}/{{ aix_gz_file }}"
+        dest: "/tmp/{{ aix_gz_file }}"
+        mode: "0644"
+
+    - name: Decompress BFF installer on AIX
+      ansible.builtin.command: "gunzip -f /tmp/{{ aix_gz_file }}"
+      args:
+        creates: "/tmp/{{ aix_bff_file }}"
+
+    - name: Upgrade ds_agent via installp
+      ansible.builtin.command: "installp -a -d /tmp/{{ aix_bff_file }} ds_agent"
+      register: aix_upgrade
+      changed_when: "'SUCCESS' in aix_upgrade.stdout"
+
+    - name: Ensure ds_agent subsystem is active
+      ansible.builtin.shell: |
+        lssrc -s ds_agent | grep -q active || startsrc -s ds_agent
+      changed_when: false
+
+    - name: Remove temporary BFF installer from /tmp
+      ansible.builtin.file:
+        path: "/tmp/{{ aix_bff_file }}"
+        state: absent
+
+    - name: Check ds_agent version after upgrade
+      ansible.builtin.command: /opt/ds_agent/dsa_control -v
+      register: dsa_after
+      changed_when: false
+
+    - name: Display updated ds_agent version
+      ansible.builtin.debug:
+        msg: "AFTER UPGRADE -> {{ inventory_hostname }}: {{ dsa_after.stdout }}"
