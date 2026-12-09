@@ -30,12 +30,15 @@
         msg: "BEFORE -> {{ inventory_hostname }}: {{ dsa_before.stdout | trim | default('Not installed', true) }}"
 
     - name: Copy compressed Deep Security Agent BFF to AIX /tmp via SCP
-      ansible.builtin.command: >
-        scp -i {{ lookup('env', 'ANSIBLE_PRIVATE_KEY_FILE') }}
-        -o StrictHostKeyChecking=no
-        -o UserKnownHostsFile=/dev/null
-        {{ aix_src_dir }}/{{ aix_gz_file }}
-        {{ ansible_user | default('baeadmin') }}@{{ ansible_host | default(inventory_hostname) }}:/tmp/{{ aix_gz_file }}
+      ansible.builtin.command:
+        argv:
+          - scp
+          - -o
+          - StrictHostKeyChecking=no
+          - -o
+          - UserKnownHostsFile=/dev/null
+          - "{{ aix_src_dir }}/{{ aix_gz_file }}"
+          - "{{ ansible_user | default('baeadmin') }}@{{ hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname) }}:/tmp/{{ aix_gz_file }}"
       delegate_to: localhost
       become: false
 
