@@ -1,0 +1,31 @@
+---
+- name: Check OS version and update packages across 4 servers
+  hosts: target_servers
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Display current OS distribution and version
+      ansible.builtin.debug:
+        msg: "BEFORE UPDATE -> {{ inventory_hostname }}: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} (Kernel: {{ ansible_facts['kernel'] }})"
+
+    - name: Update all packages on RHEL / CentOS / Rocky / AlmaLinux
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_cache: true
+      when: ansible_facts['os_family'] == "RedHat"
+
+    - name: Update all packages on Debian / Ubuntu
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts['os_family'] == "Debian"
+
+    - name: Re-gather OS facts after update
+      ansible.builtin.setup:
+
+    - name: Display updated OS distribution and version
+      ansible.builtin.debug:
+        msg: "AFTER UPDATE -> {{ inventory_hostname }}: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} (Kernel: {{ ansible_facts['kernel'] }})"
