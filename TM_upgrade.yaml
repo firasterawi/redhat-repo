@@ -2,7 +2,7 @@
 - name: Upgrade and Activate Trend Micro Deep Security Agent on AIX
   hosts: all
   become: true
-  gather_facts: false
+  gather_facts: true
 
   vars:
     aix_src_dir: "/opt/aap-packages/TM-agent"
