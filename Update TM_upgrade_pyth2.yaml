@@ -1,0 +1,76 @@
+---
+- name: Upgrade and Activate Deep Security Agent on AIX (No Python 3 Required)
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    aix_src_dir: "/opt/aap-packages/TM-agent"
+    aix_gz_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff.gz"
+    aix_bff_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff"
+    dsm_url: "dsm://agents.deepsecurity.trendmicro.com:443/"
+    dsm_tenant_id: "63F83EA1-BFB3-23D0-6AD6-969ED49BE98C"
+    dsm_token: "3C229A41-CCB8-6B12-21E3-C10B9373B741"
+
+  tasks:
+    - name: Verify target host is AIX
+      ansible.builtin.raw: uname -s
+      register: os_check
+      changed_when: false
+      failed_when: "'AIX' not in os_check.stdout"
+
+    - name: Check current ds_agent version before upgrade
+      ansible.builtin.raw: lslpp -lc ds_agent | awk -F':' 'NR==2 {print $3}'
+      register: dsa_before
+      changed_when: false
+      failed_when: false
+
+    - name: Display current ds_agent version
+      ansible.builtin.debug:
+        msg: "BEFORE UPGRADE -> {{ inventory_hostname }}: {{ dsa_before.stdout | trim | default('Not installed', true) }}"
+
+    - name: Copy compressed Deep Security Agent BFF to AIX /tmp via SCP
+      ansible.builtin.raw: >
+        scp -o StrictHostKeyChecking=no
+        {{ aix_src_dir }}/{{ aix_gz_file }}
+        {{ ansible_user | default('baeadmin') }}@{{ ansible_host | default(inventory_hostname) }}:/tmp/{{ aix_gz_file }}
+      delegate_to: localhost
+      become: false
+
+    - name: Decompress BFF installer on AIX
+      ansible.builtin.raw: "gunzip -f /tmp/{{ aix_gz_file }}"
+
+    - name: Upgrade ds_agent via installp
+      ansible.builtin.raw: "installp -a -d /tmp/{{ aix_bff_file }} ds_agent"
+      register: aix_upgrade
+      changed_when: "'SUCCESS' in aix_upgrade.stdout"
+
+    - name: Ensure ds_agent subsystem is active
+      ansible.builtin.raw: "lssrc -s ds_agent | grep -q active || startsrc -s ds_agent"
+      changed_when: false
+
+    - name: Reset Deep Security Agent configuration
+      ansible.builtin.raw: "/opt/ds_agent/dsa_control -r"
+
+    - name: Activate Deep Security Agent with Trend Micro Manager
+      ansible.builtin.raw: >
+        /opt/ds_agent/dsa_control -a {{ dsm_url }}
+        "tenantID:{{ dsm_tenant_id }}"
+        "token:{{ dsm_token }}"
+      no_log: true
+
+    - name: Remove temporary BFF installer from /tmp
+      ansible.builtin.raw: "rm -f /tmp/{{ aix_bff_file }} /tmp/{{ aix_gz_file }}"
+
+    - name: Validate ds_agent version, subsystem, and heartbeat
+      ansible.builtin.raw: |
+        lssrc -s ds_agent | grep -q active || exit 1
+        echo "Version: $(lslpp -lc ds_agent | awk -F':' 'NR==2 {print $3}')"
+        echo "Subsystem: $(lssrc -s ds_agent | tail -n 1)"
+        /opt/ds_agent/dsa_control -m
+      register: dsa_status
+      changed_when: false
+
+    - name: Display final ds_agent status
+      ansible.builtin.debug:
+        msg: "{{ dsa_status.stdout_lines }}"
