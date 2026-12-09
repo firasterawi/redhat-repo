@@ -1,5 +1,5 @@
 ---
-- name: Upgrade Trend Micro Deep Security Agent on AIX
+- name: Upgrade and Activate Trend Micro Deep Security Agent on AIX
   hosts: all
   become: true
   gather_facts: true
@@ -8,6 +8,9 @@
     aix_src_dir: "/opt/aap-packages/TM-agent"
     aix_gz_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff.gz"
     aix_bff_file: "Agent-Core-AIX-20.0.3-18160.powerpc.bff"
+    dsm_url: "dsm://agents.deepsecurity.trendmicro.com:443/"
+    dsm_tenant_id: "63F83EA1-BFB3-23D0-6AD6-969ED49BE98C"
+    dsm_token: "3C229A41-CCB8-6B12-21E3-C10B9373B741"
 
   tasks:
     - name: Verify target host is AIX
@@ -47,16 +50,39 @@
         lssrc -s ds_agent | grep -q active || startsrc -s ds_agent
       changed_when: false
 
+    - name: Reset Deep Security Agent configuration
+      ansible.builtin.command: /opt/ds_agent/dsa_control -r
+      register: dsa_reset
+      changed_when: dsa_reset.rc == 0
+
+    - name: Activate Deep Security Agent with Trend Micro Manager
+      ansible.builtin.command: >
+        /opt/ds_agent/dsa_control -a {{ dsm_url }}
+        "tenantID:{{ dsm_tenant_id }}"
+        "token:{{ dsm_token }}"
+      register: dsa_activate
+      changed_when: dsa_activate.rc == 0
+      no_log: true
+
     - name: Remove temporary BFF installer from /tmp
       ansible.builtin.file:
         path: "/tmp/{{ aix_bff_file }}"
         state: absent
 
-    - name: Check ds_agent version after upgrade
-      ansible.builtin.shell: lslpp -lc ds_agent | awk -F':' 'NR==2 {print $3}'
-      register: dsa_after
+    - name: Validate ds_agent subsystem status
+      ansible.builtin.command: lssrc -s ds_agent
+      register: dsa_subsystem
+      changed_when: false
+      failed_when: "'active' not in dsa_subsystem.stdout"
+
+    - name: Validate ds_agent version and activation status
+      ansible.builtin.shell: |
+        echo "Version: $(lslpp -lc ds_agent | awk -F':' 'NR==2 {print $3}')"
+        echo "Subsystem: $(lssrc -s ds_agent | tail -n 1)"
+        /opt/ds_agent/dsa_control -m
+      register: dsa_status
       changed_when: false
 
-    - name: Display updated ds_agent version
+    - name: Display final ds_agent version and validation status
       ansible.builtin.debug:
-        msg: "AFTER UPGRADE -> {{ inventory_hostname }}: {{ dsa_after.stdout }}"
+        msg: "{{ dsa_status.stdout_lines }}"
