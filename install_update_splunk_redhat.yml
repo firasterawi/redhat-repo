@@ -1,0 +1,187 @@
+---
+- name: Install or Upgrade Splunk Universal Forwarder on RHEL
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    splunk_src_dir: "/opt/aap-packages/splunk_redhat"
+    splunk_rpm_name: "splunkforwarder-10.4.6-9074c80013a8.x86_64.rpm"
+    splunk_home: "/opt/splunkforwarder"
+    splunk_backup_dir: "/var/backups/splunkforwarder"
+    splunk_deploy_poll: "192.168.210.36:8089"
+    # splunk_seed_passwd is injected at runtime by the Splunk-UF-Seed-Password AAP credential
+
+  tasks:
+    - name: Verify target host is RedHat family
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == "RedHat"
+        fail_msg: "This playbook targets RHEL/RedHat systems only."
+
+    - name: Verify splunk_seed_passwd credential is provided
+      ansible.builtin.assert:
+        that:
+          - splunk_seed_passwd is defined
+          - splunk_seed_passwd | length > 0
+        fail_msg: "Attach the Splunk-UF-Seed-Password credential to this Job Template."
+      no_log: true
+
+    - name: Check if Splunk Universal Forwarder is currently installed
+      ansible.builtin.stat:
+        path: "{{ splunk_home }}/bin/splunk"
+      register: splunk_bin
+
+    - name: Get current Splunk Universal Forwarder version if installed
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - version
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      register: splunk_before
+      changed_when: false
+      failed_when: false
+      when: splunk_bin.stat.exists
+
+    - name: Display current Splunk version status
+      ansible.builtin.debug:
+        msg: "BEFORE -> {{ inventory_hostname }}: {{ splunk_before.stdout | default('Not installed', true) }}"
+
+    - name: Create backup directory on target server
+      ansible.builtin.file:
+        path: "{{ splunk_backup_dir }}"
+        state: directory
+        mode: "0700"
+      when: splunk_bin.stat.exists
+
+    - name: Backup existing Splunk configuration (/opt/splunkforwarder/etc)
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -czf
+          - "{{ splunk_backup_dir }}/splunk_etc_backup_{{ ansible_date_time.iso8601_basic_short }}.tar.gz"
+          - -C
+          - "{{ splunk_home }}"
+          - etc
+      register: backup_result
+      changed_when: backup_result.rc == 0
+      when: splunk_bin.stat.exists
+
+    - name: Display backup archive location
+      ansible.builtin.debug:
+        msg: "Config backed up to {{ splunk_backup_dir }}/splunk_etc_backup_{{ ansible_date_time.iso8601_basic_short }}.tar.gz"
+      when: splunk_bin.stat.exists
+
+    - name: Stop Splunk Universal Forwarder before upgrade
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - stop
+      register: splunk_stop
+      changed_when: splunk_stop.rc == 0
+      failed_when: false
+      when: splunk_bin.stat.exists
+
+    - name: Copy Splunk Forwarder RPM to target /tmp
+      ansible.builtin.copy:
+        src: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
+        dest: "/tmp/{{ splunk_rpm_name }}"
+        mode: "0644"
+
+    - name: Install or Upgrade Splunk Universal Forwarder via RPM
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -Uvh
+          - "/tmp/{{ splunk_rpm_name }}"
+      register: splunk_rpm_install
+      changed_when: splunk_rpm_install.rc == 0
+      failed_when:
+        - splunk_rpm_install.rc != 0
+        - "'is already installed' not in splunk_rpm_install.stderr"
+
+    - name: Check if Splunk admin user passwd file already exists
+      ansible.builtin.stat:
+        path: "{{ splunk_home }}/etc/passwd"
+      register: splunk_passwd_file
+
+    - name: Enable boot-start with seed password (fresh install)
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - enable
+          - boot-start
+          - --accept-license
+          - --seed-passwd
+          - "{{ splunk_seed_passwd }}"
+          - --answer-yes
+          - --auto-ports
+          - --no-prompt
+      no_log: true
+      when: not splunk_passwd_file.stat.exists
+
+    - name: Enable boot-start without overwriting existing password (upgrade)
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - enable
+          - boot-start
+          - --accept-license
+          - --answer-yes
+          - --auto-ports
+          - --no-prompt
+      when: splunk_passwd_file.stat.exists
+
+    - name: Configure Splunk deployment server (deploy-poll)
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - set
+          - deploy-poll
+          - "{{ splunk_deploy_poll }}"
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      register: deploy_poll_result
+      changed_when: deploy_poll_result.rc == 0
+
+    - name: Start Splunk Universal Forwarder
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - start
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      register: splunk_start
+      changed_when: splunk_start.rc == 0
+
+    - name: Remove temporary RPM installer from /tmp
+      ansible.builtin.file:
+        path: "/tmp/{{ splunk_rpm_name }}"
+        state: absent
+
+    - name: Verify Splunk Universal Forwarder version
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - version
+      register: splunk_after
+      changed_when: false
+
+    - name: Verify Splunk Universal Forwarder running status
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - status
+      register: splunk_status
+      changed_when: false
+
+    - name: Display final Splunk version and status
+      ansible.builtin.debug:
+        msg:
+          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout }}"
+          - "DEPLOY-POLL -> {{ splunk_deploy_poll }}"
+          - "STATUS -> {{ splunk_status.stdout }}"
