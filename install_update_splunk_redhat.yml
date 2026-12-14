@@ -10,7 +10,6 @@
     splunk_home: "/opt/splunkforwarder"
     splunk_backup_dir: "/var/backups/splunkforwarder"
     splunk_deploy_poll: "192.168.210.36:8089"
-    # splunk_seed_passwd is injected at runtime by the Splunk-UF-Seed-Password AAP credential
 
   tasks:
     - name: Verify target host is RedHat family
@@ -68,7 +67,7 @@
         msg: "Config backed up to {{ splunk_backup_dir }}/splunk_etc_backup_{{ ansible_date_time.iso8601_basic_short }}.tar.gz"
       when: splunk_bin.stat.exists
 
-    - name: Stop SplunkUniversalForwarder via systemd if active
+    - name: Stop SplunkForwarder via systemd if active
       ansible.builtin.systemd:
         name: SplunkForwarder
         state: stopped
@@ -125,4 +124,57 @@
       no_log: true
       when: not splunk_passwd_file.stat.exists
 
-    - name: Enable boot-start
+    - name: Enable boot-start without overwriting existing password (upgrade)
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - enable
+          - boot-start
+          - -systemd-managed
+          - "1"
+          - --accept-license
+          - --answer-yes
+          - --auto-ports
+          - --no-prompt
+      when: splunk_passwd_file.stat.exists
+
+    - name: Configure Splunk deployment server (deploy-poll)
+      ansible.builtin.command:
+        argv:
+          - "{{ splunk_home }}/bin/splunk"
+          - set
+          - deploy-poll
+          - "{{ splunk_deploy_poll }}"
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      register: deploy_poll_result
+      changed_when: deploy_poll_result.rc == 0
+
+    - name: Reload systemd and start SplunkForwarder service
+      ansible.builtin.systemd:
+        name: SplunkForwarder
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Remove temporary RPM installer from /tmp
+      ansible.builtin.file:
+        path: "/tmp/{{ splunk_rpm_name }}"
+        state: absent
+
+    - name: Verify Splunk Universal Forwarder version
+      ansible.builtin.shell: "{{ splunk_home }}/bin/splunk version | tail -n 1"
+      register: splunk_after
+      changed_when: false
+
+    - name: Verify SplunkForwarder systemd service is active
+      ansible.builtin.systemd:
+        name: SplunkForwarder
+      register: splunk_service
+      failed_when: splunk_service.status.ActiveState != "active"
+
+    - name: Display final Splunk version and status
+      ansible.builtin.debug:
+        msg:
+          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout
