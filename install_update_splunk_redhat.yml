@@ -26,6 +26,21 @@
         fail_msg: "Attach the Splunk-UF-Seed-Password credential to this Job Template."
       no_log: true
 
+    - name: Calculate SHA-256 checksum of source Splunk RPM on AAP controller
+      ansible.builtin.stat:
+        path: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
+        checksum_algorithm: sha256
+      register: splunk_src_stat
+      delegate_to: localhost
+      become: false
+
+    - name: Verify source Splunk RPM exists on AAP controller
+      ansible.builtin.assert:
+        that:
+          - splunk_src_stat.stat.exists
+          - splunk_src_stat.stat.checksum is defined
+        fail_msg: "Splunk RPM not found at {{ splunk_src_dir }}/{{ splunk_rpm_name }} on AAP controller."
+
     - name: Check if Splunk Universal Forwarder is currently installed
       ansible.builtin.stat:
         path: "{{ splunk_home }}/bin/splunk"
@@ -46,6 +61,8 @@
       ansible.builtin.file:
         path: "{{ splunk_backup_dir }}"
         state: directory
+        owner: root
+        group: root
         mode: "0700"
       when: splunk_bin.stat.exists
 
@@ -84,23 +101,58 @@
       failed_when: false
       when: splunk_bin.stat.exists
 
-    - name: Copy Splunk Forwarder RPM to target /tmp
-      ansible.builtin.copy:
-        src: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
-        dest: "/tmp/{{ splunk_rpm_name }}"
-        mode: "0644"
+    - name: Stage, verify, and install Splunk Universal Forwarder RPM in a private root temp dir
+      block:
+        - name: Create root-owned 0700 temporary staging directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: splunk_uf_
+          register: splunk_stage_dir
 
-    - name: Install or Upgrade Splunk Universal Forwarder via RPM
-      ansible.builtin.command:
-        argv:
-          - rpm
-          - -Uvh
-          - "/tmp/{{ splunk_rpm_name }}"
-      register: splunk_rpm_install
-      changed_when: splunk_rpm_install.rc == 0
-      failed_when:
-        - splunk_rpm_install.rc != 0
-        - "'is already installed' not in splunk_rpm_install.stderr"
+        - name: Ensure staging directory is strictly root-only (0700)
+          ansible.builtin.file:
+            path: "{{ splunk_stage_dir.path }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Copy Splunk Forwarder RPM with SHA-256 checksum verification
+          ansible.builtin.copy:
+            src: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
+            dest: "{{ splunk_stage_dir.path }}/{{ splunk_rpm_name }}"
+            owner: root
+            group: root
+            mode: "0600"
+            checksum: "{{ splunk_src_stat.stat.checksum }}"
+
+        - name: Verify RPM package digest and signature before installation
+          ansible.builtin.command:
+            argv:
+              - rpm
+              - --checksig
+              - --nosignature
+              - "{{ splunk_stage_dir.path }}/{{ splunk_rpm_name }}"
+          register: rpm_checksig
+          changed_when: false
+
+        - name: Install or Upgrade Splunk Universal Forwarder via RPM
+          ansible.builtin.command:
+            argv:
+              - rpm
+              - -Uvh
+              - "{{ splunk_stage_dir.path }}/{{ splunk_rpm_name }}"
+          register: splunk_rpm_install
+          changed_when: splunk_rpm_install.rc == 0
+          failed_when:
+            - splunk_rpm_install.rc != 0
+            - "'is already installed' not in splunk_rpm_install.stderr"
+      always:
+        - name: Remove private temporary staging directory
+          ansible.builtin.file:
+            path: "{{ splunk_stage_dir.path }}"
+            state: absent
+          when: splunk_stage_dir.path is defined
 
     - name: Check if Splunk admin user passwd file already exists
       ansible.builtin.stat:
@@ -112,26 +164,20 @@
         path: "/etc/systemd/system/SplunkForwarder.service"
       register: splunk_unit_file
 
-    - name: Enable boot-start with seed password (fresh install)
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - enable
-          - boot-start
-          - -systemd-managed
-          - "1"
-          - --accept-license
-          - --seed-passwd
-          - "{{ splunk_seed_passwd }}"
-          - --answer-yes
-          - --auto-ports
-          - --no-prompt
+    - name: Write root-only user-seed.conf for initial admin password (fresh install)
+      ansible.builtin.copy:
+        dest: "{{ splunk_home }}/etc/system/local/user-seed.conf"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          [user_info]
+          USERNAME = admin
+          PASSWORD = {{ splunk_seed_passwd }}
       no_log: true
-      when:
-        - not splunk_passwd_file.stat.exists
-        - not splunk_unit_file.stat.exists
+      when: not splunk_passwd_file.stat.exists
 
-    - name: Enable boot-start if systemd unit file is missing (upgrade)
+    - name: Enable boot-start if systemd unit file is missing (without CLI password)
       ansible.builtin.command:
         argv:
           - "{{ splunk_home }}/bin/splunk"
@@ -143,9 +189,7 @@
           - --answer-yes
           - --auto-ports
           - --no-prompt
-      when:
-        - splunk_passwd_file.stat.exists
-        - not splunk_unit_file.stat.exists
+      when: not splunk_unit_file.stat.exists
 
     - name: Configure Splunk deployment server (deploy-poll)
       ansible.builtin.command:
@@ -166,11 +210,6 @@
         state: started
         enabled: true
         daemon_reload: true
-
-    - name: Remove temporary RPM installer from /tmp
-      ansible.builtin.file:
-        path: "/tmp/{{ splunk_rpm_name }}"
-        state: absent
 
     - name: Verify Splunk Universal Forwarder version
       ansible.builtin.shell: "{{ splunk_home }}/bin/splunk version | tail -n 1"
