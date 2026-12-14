@@ -177,4 +177,6 @@
     - name: Display final Splunk version and status
       ansible.builtin.debug:
         msg:
-          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout
+          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout }}"
+          - "DEPLOY-POLL -> {{ splunk_deploy_poll }}"
+          - "STATUS -> SplunkForwarder service is {{ splunk_service.status.ActiveState }}"
