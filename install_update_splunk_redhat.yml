@@ -33,13 +33,7 @@
       register: splunk_bin
 
     - name: Get current Splunk Universal Forwarder version if installed
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - version
-          - --accept-license
-          - --answer-yes
-          - --no-prompt
+      ansible.builtin.shell: "{{ splunk_home }}/bin/splunk version --accept-license --answer-yes --no-prompt | tail -n 1"
       register: splunk_before
       changed_when: false
       failed_when: false
@@ -74,7 +68,14 @@
         msg: "Config backed up to {{ splunk_backup_dir }}/splunk_etc_backup_{{ ansible_date_time.iso8601_basic_short }}.tar.gz"
       when: splunk_bin.stat.exists
 
-    - name: Stop Splunk Universal Forwarder before upgrade
+    - name: Stop SplunkUniversalForwarder via systemd if active
+      ansible.builtin.systemd:
+        name: SplunkForwarder
+        state: stopped
+      failed_when: false
+      when: splunk_bin.stat.exists
+
+    - name: Ensure any remaining Splunk processes are stopped
       ansible.builtin.command:
         argv:
           - "{{ splunk_home }}/bin/splunk"
@@ -113,6 +114,8 @@
           - "{{ splunk_home }}/bin/splunk"
           - enable
           - boot-start
+          - -systemd-managed
+          - "1"
           - --accept-license
           - --seed-passwd
           - "{{ splunk_seed_passwd }}"
@@ -122,66 +125,4 @@
       no_log: true
       when: not splunk_passwd_file.stat.exists
 
-    - name: Enable boot-start without overwriting existing password (upgrade)
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - enable
-          - boot-start
-          - --accept-license
-          - --answer-yes
-          - --auto-ports
-          - --no-prompt
-      when: splunk_passwd_file.stat.exists
-
-    - name: Configure Splunk deployment server (deploy-poll)
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - set
-          - deploy-poll
-          - "{{ splunk_deploy_poll }}"
-          - --accept-license
-          - --answer-yes
-          - --no-prompt
-      register: deploy_poll_result
-      changed_when: deploy_poll_result.rc == 0
-
-    - name: Start Splunk Universal Forwarder
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - start
-          - --accept-license
-          - --answer-yes
-          - --no-prompt
-      register: splunk_start
-      changed_when: splunk_start.rc == 0
-
-    - name: Remove temporary RPM installer from /tmp
-      ansible.builtin.file:
-        path: "/tmp/{{ splunk_rpm_name }}"
-        state: absent
-
-    - name: Verify Splunk Universal Forwarder version
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - version
-      register: splunk_after
-      changed_when: false
-
-    - name: Verify Splunk Universal Forwarder running status
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - status
-      register: splunk_status
-      changed_when: false
-
-    - name: Display final Splunk version and status
-      ansible.builtin.debug:
-        msg:
-          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout }}"
-          - "DEPLOY-POLL -> {{ splunk_deploy_poll }}"
-          - "STATUS -> {{ splunk_status.stdout }}"
+    - name: Enable boot-start
