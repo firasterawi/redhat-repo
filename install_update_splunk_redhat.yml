@@ -107,6 +107,11 @@
         path: "{{ splunk_home }}/etc/passwd"
       register: splunk_passwd_file
 
+    - name: Check if SplunkForwarder systemd unit file already exists
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/SplunkForwarder.service"
+      register: splunk_unit_file
+
     - name: Enable boot-start with seed password (fresh install)
       ansible.builtin.command:
         argv:
@@ -122,9 +127,11 @@
           - --auto-ports
           - --no-prompt
       no_log: true
-      when: not splunk_passwd_file.stat.exists
+      when:
+        - not splunk_passwd_file.stat.exists
+        - not splunk_unit_file.stat.exists
 
-    - name: Enable boot-start without overwriting existing password (upgrade)
+    - name: Enable boot-start if systemd unit file is missing (upgrade)
       ansible.builtin.command:
         argv:
           - "{{ splunk_home }}/bin/splunk"
@@ -136,7 +143,9 @@
           - --answer-yes
           - --auto-ports
           - --no-prompt
-      when: splunk_passwd_file.stat.exists
+      when:
+        - splunk_passwd_file.stat.exists
+        - not splunk_unit_file.stat.exists
 
     - name: Configure Splunk deployment server (deploy-poll)
       ansible.builtin.command:
