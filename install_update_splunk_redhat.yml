@@ -26,10 +26,10 @@
         fail_msg: "Attach the Splunk-UF-Seed-Password credential to this Job Template."
       no_log: true
 
-    - name: Calculate SHA-256 checksum of source Splunk RPM on AAP controller
+    - name: Calculate SHA-1 checksum of source Splunk RPM on AAP controller
       ansible.builtin.stat:
         path: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
-        checksum_algorithm: sha256
+        checksum_algorithm: sha1
       register: splunk_src_stat
       delegate_to: localhost
       become: false
@@ -117,7 +117,7 @@
             group: root
             mode: "0700"
 
-        - name: Copy Splunk Forwarder RPM with SHA-256 checksum verification
+        - name: Copy Splunk Forwarder RPM with SHA-1 checksum verification
           ansible.builtin.copy:
             src: "{{ splunk_src_dir }}/{{ splunk_rpm_name }}"
             dest: "{{ splunk_stage_dir.path }}/{{ splunk_rpm_name }}"
@@ -166,65 +166,4 @@
 
     - name: Write root-only user-seed.conf for initial admin password (fresh install)
       ansible.builtin.copy:
-        dest: "{{ splunk_home }}/etc/system/local/user-seed.conf"
-        owner: root
-        group: root
-        mode: "0600"
-        content: |
-          [user_info]
-          USERNAME = admin
-          PASSWORD = {{ splunk_seed_passwd }}
-      no_log: true
-      when: not splunk_passwd_file.stat.exists
-
-    - name: Enable boot-start if systemd unit file is missing (without CLI password)
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - enable
-          - boot-start
-          - -systemd-managed
-          - "1"
-          - --accept-license
-          - --answer-yes
-          - --auto-ports
-          - --no-prompt
-      when: not splunk_unit_file.stat.exists
-
-    - name: Configure Splunk deployment server (deploy-poll)
-      ansible.builtin.command:
-        argv:
-          - "{{ splunk_home }}/bin/splunk"
-          - set
-          - deploy-poll
-          - "{{ splunk_deploy_poll }}"
-          - --accept-license
-          - --answer-yes
-          - --no-prompt
-      register: deploy_poll_result
-      changed_when: deploy_poll_result.rc == 0
-
-    - name: Reload systemd and start SplunkForwarder service
-      ansible.builtin.systemd:
-        name: SplunkForwarder
-        state: started
-        enabled: true
-        daemon_reload: true
-
-    - name: Verify Splunk Universal Forwarder version
-      ansible.builtin.shell: "{{ splunk_home }}/bin/splunk version | tail -n 1"
-      register: splunk_after
-      changed_when: false
-
-    - name: Verify SplunkForwarder systemd service is active
-      ansible.builtin.systemd:
-        name: SplunkForwarder
-      register: splunk_service
-      failed_when: splunk_service.status.ActiveState != "active"
-
-    - name: Display final Splunk version and status
-      ansible.builtin.debug:
-        msg:
-          - "AFTER -> {{ inventory_hostname }}: {{ splunk_after.stdout }}"
-          - "DEPLOY-POLL -> {{ splunk_deploy_poll }}"
-          - "STATUS -> SplunkForwarder service is {{ splunk_service.status.ActiveState }}"
+        dest: "{{ splunk_home }}/etc/system/local/user-seed.conf
